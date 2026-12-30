@@ -1,0 +1,39 @@
+# YT
+
+A YouTube client that runs inside [a-Shell](https://apps.apple.com/app/id1473805438) on the iPhone. No
+sideloading, no computer, no server: one Python file.
+
+## Run
+
+In a-Shell, download `yt.py` (from this repository's raw file) and start it:
+
+    curl -fsSL <raw URL of yt.py> -o yt.py
+    python3 yt.py
+
+The first start installs a current `yt-dlp`.
+
+## What it does
+
+- Plays YouTube's HLS streams in its own player: seek gestures, speed, quality, dubbed audio tracks, captions
+- No ads, SponsorBlock, Return YouTube Dislike
+- Shorts, and a "Locked in" mode: no Shorts, grey recommendation thumbnails, calmer titles
+- Downloads video or audio to the Files app
+- Optional Google sign-in: recommendations, subscriptions, history, playlists, likes
+
+## Privacy and risk
+
+Everything stays in `~/Documents/.yt` on the phone. Signing in keeps youtube.com's cookies there and sends them
+to youtube.com only; playback and downloads stay anonymous. Return YouTube Dislike is sent the video ID,
+SponsorBlock four characters of its hash; both can be turned off.
+
+Sign-in uses Google's web page with Safari's user agent, and unofficial clients are against YouTube's terms.
+Use a second account.
+
+## Develop
+
+Edit `src/yt.py` and `src/page.html`, then `python3 build.py` writes `yt.py`.
+
+## Status
+
+Tested on a Mac (server, interface in WebKit, downloads). On the iPhone the window and playback are known to
+work; sign-in, touch gestures, picture in picture and downloads are not tested there yet.
