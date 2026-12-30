@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""YT: a YouTube client that runs inside a-Shell (0.2).
+"""YT: a YouTube client that runs inside a-Shell.
 
     python3 yt.py            start
     python3 yt.py update     update yt-dlp
@@ -29,7 +29,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, urlencode, urlparse
 from xml.etree import ElementTree
 
-VERSION = "0.5"
+VERSION = "0.6"
 PORT = 8765                     # fixed, so the page's history (localStorage) survives a restart
 ASHELL = os.environ.get("TERM_PROGRAM") == "a-Shell"
 DOCS = os.path.expanduser("~/Documents" if ASHELL else os.environ.get("YT_HOME", "~/yt-test"))
@@ -716,6 +716,7 @@ class App:
     def __init__(self):
         self.jobs = queue.Queue()
         self.done = threading.Event()
+        self.quit_asked = False
         self.key = secrets.token_hex(12)
         self.account = Account()
         self.view = None
@@ -742,6 +743,14 @@ class App:
                 log(traceback.format_exc())
                 box["error"] = e
             ready.set()
+
+
+def launch_url():
+    """The address that makes a-Shell start this file: for a Home Screen shortcut."""
+    here, home = os.path.realpath(__file__), os.path.realpath(os.path.expanduser("~"))
+    if here.startswith(home + os.sep):
+        here = "~" + here[len(home):]
+    return "ashell:" + quote("python3 " + here, safe="~/._-")
 
 
 def route(app, path, a, body):
@@ -796,6 +805,12 @@ def route(app, path, a, body):
         if not g.state()["in"]:
             return public_playlist(pid)
         return {"items": g.videos("VL" + pid, 4)}
+    if path == "setup":
+        return {"url": launch_url()}
+    if path == "shortcuts":
+        if not ASHELL or app.ask(lambda: {"code": os.system("open shortcuts://create-shortcut")})["code"]:
+            raise Problem("Open the Shortcuts app yourself")
+        return {}
     if path == "account":
         return g.state()
     if path == "login":
@@ -876,6 +891,7 @@ def handler(app):
                     return self.reply(text.encode(), "application/vnd.apple.mpegurl")
                 if path == "api/quit":
                     self.reply(b"{}")
+                    app.quit_asked = True
                     app.done.set()
                     return
                 if not path.startswith("api/"):
@@ -1136,6 +1152,9 @@ def main():
         os.system("pip install -U yt-dlp")
         return
     os.makedirs(DATA, exist_ok=True)
+    # A tap on the Home Screen icon while YT runs waits in a-Shell and starts right after Quit: not wanted.
+    if ASHELL and time.time() - stored("quit.json", 0) < 2:
+        return
     yt_dlp = load_ytdlp()
     app = App()
     try:
@@ -1150,7 +1169,14 @@ def main():
     if ASHELL:
         try:
             view = View()
-            view.open(url)
+            for attempt in range(12):       # started from the icon, a-Shell's window may still be coming up
+                try:
+                    view.open(url)
+                    break
+                except Exception:
+                    if attempt == 11:
+                        raise
+                    time.sleep(0.4)
             app.view = view
         except Exception as e:
             log(traceback.format_exc())
@@ -1169,6 +1195,8 @@ def main():
             view.close()
         server.shutdown()
         server.server_close()
+        if app.quit_asked:
+            store("quit.json", time.time())
 
 
 if __name__ == "__main__":

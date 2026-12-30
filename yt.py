@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""YT: a YouTube client that runs inside a-Shell (0.2).
+"""YT: a YouTube client that runs inside a-Shell.
 
     python3 yt.py            start
     python3 yt.py update     update yt-dlp
@@ -29,7 +29,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, urlencode, urlparse
 from xml.etree import ElementTree
 
-VERSION = "0.5"
+VERSION = "0.6"
 PORT = 8765                     # fixed, so the page's history (localStorage) survives a restart
 ASHELL = os.environ.get("TERM_PROGRAM") == "a-Shell"
 DOCS = os.path.expanduser("~/Documents" if ASHELL else os.environ.get("YT_HOME", "~/yt-test"))
@@ -876,6 +876,15 @@ body.locked .rec .pic img{filter:grayscale(1) contrast(.9)}
 #sheet>div{background:#212121;width:calc(100% - 16px);max-width:520px;max-height:72%;border-radius:18px;margin-bottom:calc(var(--sb) * .55 + 8px);padding:4px 0 10px;animation:up .25s ease-out}
 #sheet .entry{width:100%;justify-content:flex-start;gap:18px;padding:13px 20px;font-size:15px;text-align:left}
 #sheet .entry b{margin-left:auto;font-weight:400;color:var(--dim)}
+#intro{position:fixed;inset:0;z-index:65;background:var(--bg);display:flex;flex-direction:column;padding:calc(var(--st) + 12px) 22px calc(var(--sb) + 16px)}
+#intro .scroll{flex:1;display:flex;flex-direction:column}#intro .page{margin:auto 0;padding:10px 0}
+#intro h1{font-size:30px;margin-bottom:8px}#intro p{color:var(--dim);font-size:15px;margin-bottom:6px}
+#intro .tip{display:flex;gap:16px;align-items:flex-start;margin-top:20px;font-size:15px}#intro .tip div div{color:var(--dim);font-size:13px;margin-top:2px}
+#intro .num{width:26px;height:26px;border-radius:50%;background:var(--box);display:flex;align-items:center;justify-content:center;flex:none;font-weight:700;font-size:13px}
+#intro .tip+p{margin-top:20px}
+#intro code{display:block;background:var(--box);border-radius:10px;padding:11px 12px;margin:20px 0 12px;font:12px ui-monospace,monospace;word-break:break-all;-webkit-user-select:text}
+#intro .pill{width:100%;height:44px;border-radius:22px;margin-top:8px}
+#dots{display:flex;justify-content:center;gap:7px;padding:10px}#dots i{width:7px;height:7px;border-radius:50%;background:#555}#dots i.on{background:var(--fg)}
 #toast{position:fixed;z-index:70;left:14px;right:14px;bottom:calc(var(--sb) + 76px);background:#f1f1f1;color:#0f0f0f;border-radius:10px;padding:12px 14px;opacity:0;pointer-events:none;transition:opacity .2s}
 #toast.on{opacity:1}
 
@@ -1176,6 +1185,40 @@ async function downloads(){
   if(r.items.some(i=>i.state!=='done'&&!i.state.startsWith('error')))setTimeout(draw,1500)};
  draw()}
 
+// ---------- the tutorial, shown once; its last page makes the Home Screen icon
+const tip=(icon,name,text)=>el('div','tip',typeof icon==='number'?el('span','num',String(icon)):svg(icon),el('div','',el('b','',name),text?el('div','',text):null));
+async function intro(only){
+ const setup=await api('setup').catch(()=>({url:'ashell:python3%20~/Documents/yt.py'}));
+ const link=el('code','',setup.url);
+ const add=button('pill white',async()=>{
+  try{await navigator.clipboard.writeText(setup.url)}catch{return toast('Copy the link above yourself')}
+  toast('Link copied');try{await api('shortcuts',{})}catch(e){toast(e.message)}},'Copy link and open Shortcuts');
+ const pages=[
+  [el('h1','','Welcome to YT'),el('p','','A video app that runs on your iPhone, inside a-Shell. No sideloading, no computer, no ads.'),
+   tip('lock','Locked in','The lock at the top hides Shorts, greys recommendations and stops autoplay.'),
+   tip('down','Downloads','Under a video. The files land in the Files app.'),
+   tip('user','Account','Optional, on the You tab. Use a second Google account: unofficial apps are against the terms.')],
+  [el('h1','','Gestures'),
+   tip('chev','Swipe the video down','It keeps playing in the corner. Tap it to come back.'),
+   tip('next','Double tap left or right','Jumps back or forward.'),
+   tip('speed','Press and hold','Plays at double speed until you let go.'),
+   tip('full','Swipe up','Full screen. Swipe down to leave it.'),
+   tip('shorts','Shorts','Swipe up for the next one.')],
+  [el('h1','','Add to Home Screen'),el('p','','One icon that starts YT, so you never type the command again.'),
+   link,add,
+   tip(1,'Add Action, then “Open URLs”'),
+   tip(2,'Tap “URL” and paste'),
+   tip(3,'Tap the name at the top','Rename it to YT, choose Add to Home Screen, then Add.'),
+   el('p','','Then come back to a-Shell and press Done.')]];
+ let i=only??0;
+ const body=el('div','scroll'),dots=el('div','',...pages.map(()=>el('i'))),next=button('pill',null,''),box=el('div','',body,dots,next);
+ box.id='intro';dots.id='dots';dots.hidden=only!=null;
+ const done=()=>{box.remove();save('intro',1)};
+ const draw=()=>{body.replaceChildren(el('div','page',...pages[i]));body.scrollTop=0;[...dots.children].forEach((d,n)=>d.className=n===i?'on':'');
+  next.textContent=only!=null||i===pages.length-1?'Done':'Next';next.className='pill'+(i===pages.length-1?'':' white')};
+ next.onclick=()=>{if(only!=null||i===pages.length-1)return done();i++;draw()};
+ $('intro')?.remove();document.body.append(box);draw()}
+
 // ---------- settings
 const srow=(icon,label,fn,value,small)=>button('srow',fn,icon?svg(icon):null,el('span','label',label,small?el('small','',small):null),value!=null?el('b','',value):null);
 function toggleRow(icon,label,small,key,then){const sw=el('span','sw'+(settings[key]?' on':''),el('i'));
@@ -1196,6 +1239,8 @@ function openSettings(){
   toggleRow('lock','Locked in','No Shorts, grey recommendations, calmer titles, no autoplay.','locked',()=>{applyLock();for(const k in cache)delete cache[k];redraw()}),
   toggleRow('skip','SponsorBlock','Skips sponsors, intros and outros.','sb'),
   toggleRow('dislike','Return YouTube Dislike','Shows dislike counts.','dislikes'),
+  srow('home','Add to Home Screen',()=>intro(2)),
+  srow('play','Tutorial',()=>intro()),
   srow('info','About',()=>subpage('About',el('div','note','There are no ads: the video stream is played directly, so there is nothing to block. Built on yt-dlp, SponsorBlock and Return YouTube Dislike. Not made by or connected with Google.'))),
   srow('out','Quit to a-Shell',()=>{stopVideo();closeShorts();fetch(base+'api/quit');popAll();$('nav').remove();$('root').replaceChildren(note('Bye.'))})].filter(Boolean));
  draw()}
@@ -1456,7 +1501,7 @@ $('stage').addEventListener('pointerup',e=>{if(sy==null)return;const d=e.clientY
  else{s.style.transform='';if(Math.abs(d)<8)sv.paused?sv.play():sv.pause()}});
 
 applyLock();
-api('account').then(g=>google=g,()=>{}).finally(()=>go('home'));
+api('account').then(g=>google=g,()=>{}).finally(()=>{go('home');if(!load('intro',0))intro()});
 </script></body></html>
 """
 if len(PAGE) < 20:       # run from the sources: the page is beside this file
@@ -1473,6 +1518,7 @@ class App:
     def __init__(self):
         self.jobs = queue.Queue()
         self.done = threading.Event()
+        self.quit_asked = False
         self.key = secrets.token_hex(12)
         self.account = Account()
         self.view = None
@@ -1499,6 +1545,14 @@ class App:
                 log(traceback.format_exc())
                 box["error"] = e
             ready.set()
+
+
+def launch_url():
+    """The address that makes a-Shell start this file: for a Home Screen shortcut."""
+    here, home = os.path.realpath(__file__), os.path.realpath(os.path.expanduser("~"))
+    if here.startswith(home + os.sep):
+        here = "~" + here[len(home):]
+    return "ashell:" + quote("python3 " + here, safe="~/._-")
 
 
 def route(app, path, a, body):
@@ -1553,6 +1607,12 @@ def route(app, path, a, body):
         if not g.state()["in"]:
             return public_playlist(pid)
         return {"items": g.videos("VL" + pid, 4)}
+    if path == "setup":
+        return {"url": launch_url()}
+    if path == "shortcuts":
+        if not ASHELL or app.ask(lambda: {"code": os.system("open shortcuts://create-shortcut")})["code"]:
+            raise Problem("Open the Shortcuts app yourself")
+        return {}
     if path == "account":
         return g.state()
     if path == "login":
@@ -1633,6 +1693,7 @@ def handler(app):
                     return self.reply(text.encode(), "application/vnd.apple.mpegurl")
                 if path == "api/quit":
                     self.reply(b"{}")
+                    app.quit_asked = True
                     app.done.set()
                     return
                 if not path.startswith("api/"):
@@ -1893,6 +1954,9 @@ def main():
         os.system("pip install -U yt-dlp")
         return
     os.makedirs(DATA, exist_ok=True)
+    # A tap on the Home Screen icon while YT runs waits in a-Shell and starts right after Quit: not wanted.
+    if ASHELL and time.time() - stored("quit.json", 0) < 2:
+        return
     yt_dlp = load_ytdlp()
     app = App()
     try:
@@ -1907,7 +1971,14 @@ def main():
     if ASHELL:
         try:
             view = View()
-            view.open(url)
+            for attempt in range(12):       # started from the icon, a-Shell's window may still be coming up
+                try:
+                    view.open(url)
+                    break
+                except Exception:
+                    if attempt == 11:
+                        raise
+                    time.sleep(0.4)
             app.view = view
         except Exception as e:
             log(traceback.format_exc())
@@ -1926,6 +1997,8 @@ def main():
             view.close()
         server.shutdown()
         server.server_close()
+        if app.quit_asked:
+            store("quit.json", time.time())
 
 
 if __name__ == "__main__":
