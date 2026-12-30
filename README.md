@@ -1,4 +1,4 @@
-# YT
+# YT From A-shell
 
 A YouTube client that runs inside [a-Shell](https://apps.apple.com/app/id1473805438) on the iPhone. No
 sideloading, no computer, no server: one Python file.
