@@ -16,6 +16,7 @@ The first start installs a current `yt-dlp`.
 
 - Plays YouTube's HLS streams in its own player: seek gestures, speed, quality, dubbed audio tracks, captions
 - No ads, SponsorBlock, Return YouTube Dislike
+- Watch page with chapters, comments, previous and next, autoplay and AirPlay
 - Shorts, and a "Locked in" mode: no Shorts, grey recommendation thumbnails, calmer titles
 - Downloads video or audio to the Files app
 - Optional Google sign-in: recommendations, subscriptions, history, playlists, likes

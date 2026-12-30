@@ -29,7 +29,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, urlencode, urlparse
 from xml.etree import ElementTree
 
-VERSION = "0.3"
+VERSION = "0.4"
 PORT = 8765                     # fixed, so the page's history (localStorage) survives a restart
 ASHELL = os.environ.get("TERM_PROGRAM") == "a-Shell"
 DOCS = os.path.expanduser("~/Documents" if ASHELL else os.environ.get("YT_HOME", "~/yt-test"))
@@ -249,6 +249,9 @@ def video(vid):
             "channelId": info.get("channel_id") or "", "length": info.get("duration"),
             "description": info.get("description") or "", "url": url, "heights": heights,
             "views": info.get("view_count"), "date": info.get("upload_date"), "live": bool(info.get("is_live")),
+            "time": info.get("timestamp"), "handle": info.get("uploader_id") or "", "tag": (info.get("tags") or [""])[0],
+            "comments": info.get("comment_count"),
+            "chapters": [[c["start_time"], c["title"]] for c in info.get("chapters") or []],
             "captions": captions}
 
 
@@ -317,11 +320,11 @@ def lockups(data):
     """(videos, playlists) in any of YouTube's answers, in their order."""
     videos, playlists, seen = [], [], set()
 
-    def add(vid, title, channel="", channel_id="", length=None):
+    def add(vid, title, channel="", channel_id="", length=None, avatar="", meta=()):
         if len(vid or "") == 11 and title and vid not in seen:
             seen.add(vid)
             videos.append({"id": vid, "title": title, "channel": channel, "channelId": channel_id,
-                           "length": length, "short": False})
+                           "length": length, "short": False, "avatar": avatar, "meta": list(meta)})
 
     def words(node):
         node = node or {}
@@ -343,17 +346,21 @@ def lockups(data):
                 if str(item.get("contentType")).endswith(("PLAYLIST", "ALBUM")):
                     playlists.append({"id": item.get("contentId"), "name": title})
                     continue
-                channel = next((p["text"]["content"] for parts in walk(meta, "metadataParts")
-                                for p in parts if p.get("text")), "")
+                texts = [p["text"]["content"] for parts in walk(meta, "metadataParts")
+                         for p in parts if p.get("text")]
+                channel = texts[0] if texts else ""
+                avatar = next((x[-1]["url"] for x in walk(meta.get("image"), "sources") if x), "")
                 length = next((seconds(b.get("text")) for b in walk(item.get("contentImage"), "thumbnailBadgeViewModel")
                                if seconds(b.get("text"))), None)
                 add(item.get("contentId"), title, channel,
-                    next((b for b in walk(meta, "browseId") if str(b).startswith("UC")), ""), length)
+                    next((b for b in walk(meta, "browseId") if str(b).startswith("UC")), ""), length, avatar, texts[1:3])
             elif key in ("videoRenderer", "gridVideoRenderer", "playlistVideoRenderer", "compactVideoRenderer"):
                 by = item.get("shortBylineText") or item.get("ownerText") or {}
                 add(item.get("videoId"), words(item.get("title")), words(by),
                     next((b for b in walk(by, "browseId") if str(b).startswith("UC")), ""),
-                    seconds(words(item.get("lengthText"))))
+                    seconds(words(item.get("lengthText"))),
+                    next((x[0]["url"] for x in walk(item.get("channelThumbnailSupportedRenderers"), "thumbnails") if x), ""),
+                    [t for t in (words(item.get("shortViewCountText")), words(item.get("publishedTimeText"))) if t])
             else:
                 visit(item)
 
@@ -362,11 +369,35 @@ def lockups(data):
 
 
 def related(vid):
+    """What YouTube shows around a video: the next ones, the channel's picture, where the comments are."""
     def make():
         data = get_json("https://www.youtube.com/youtubei/v1/next?prettyPrint=false",
                         data={"context": INNERTUBE, "videoId": vid})
-        return [v for v in lockups(data)[0] if v["id"] != vid]
-    return {"items": lists.get("related " + vid, make)}
+        out = {"items": [v for v in lockups(data)[0] if v["id"] != vid], "avatar": "", "subscribers": "",
+               "comments": ""}
+        for owner in walk(data, "videoOwnerRenderer"):
+            out["avatar"] = next((x[-1]["url"] for x in walk(owner, "thumbnails") if x), "")
+            out["subscribers"] = (owner.get("subscriberCountText") or {}).get("simpleText", "")
+        for section in walk(data, "itemSectionRenderer"):
+            if section.get("sectionIdentifier") == "comment-item-section":
+                out["comments"] = next((c.get("token") for c in walk(section, "continuationCommand")), "")
+        return out
+    return lists.get("related " + vid, make)
+
+
+def comments(token):
+    data = get_json("https://www.youtube.com/youtubei/v1/next?prettyPrint=false",
+                    data={"context": INNERTUBE, "continuation": token})
+    out = []
+    for c in walk(data, "commentEntityPayload"):
+        prop, author = c.get("properties") or {}, c.get("author") or {}
+        out.append({"author": author.get("displayName", ""), "avatar": author.get("avatarThumbnailUrl", ""),
+                    "text": (prop.get("content") or {}).get("content", ""), "when": prop.get("publishedTime", ""),
+                    "likes": (c.get("toolbar") or {}).get("likeCountNotliked", "").strip()})
+    # the page after this one: the last continuation that is not a comment's replies
+    more = [i for i in walk(data, "continuationItems") if isinstance(i, list) and i]
+    token = next((c.get("token") for c in walk(more[-1][-1], "continuationCommand")), "") if more else ""
+    return {"items": out, "next": token if len(out) >= 20 else ""}
 
 
 ATOM = {"a": "http://www.w3.org/2005/Atom", "yt": "http://www.youtube.com/xml/schemas/2015"}
@@ -664,6 +695,8 @@ def route(app, path, a, body):
         return extras(vid)
     if path == "related":
         return related(vid)
+    if path == "comments":
+        return comments(str(body.get("token", ""))[:2000])
     if path == "channel":
         return app.ask(lambda: channel(cid))
     if path == "subscriptions":
