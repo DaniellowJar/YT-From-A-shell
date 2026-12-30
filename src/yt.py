@@ -29,7 +29,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, urlencode, urlparse
 from xml.etree import ElementTree
 
-VERSION = "0.4"
+VERSION = "0.5"
 PORT = 8765                     # fixed, so the page's history (localStorage) survives a restart
 ASHELL = os.environ.get("TERM_PROGRAM") == "a-Shell"
 DOCS = os.path.expanduser("~/Documents" if ASHELL else os.environ.get("YT_HOME", "~/yt-test"))
@@ -192,18 +192,22 @@ def entry(e):
             "short": "/shorts/" in (e.get("url") or "")}
 
 
+def short_lockups(data):
+    out = []
+    for item in walk(data, "shortsLockupViewModel"):
+        vid = next((e.get("videoId") for e in walk(item, "reelWatchEndpoint")), "")
+        words = item.get("overlayMetadata") or {}
+        title = (words.get("primaryText") or {}).get("content")
+        if len(vid) == 11 and title:
+            out.append({"id": vid, "title": title, "channel": "",
+                        "views": (words.get("secondaryText") or {}).get("content", "")})
+    return out
+
+
 def shorts(text):
     def make():
-        data = get_json("https://www.youtube.com/youtubei/v1/search?prettyPrint=false",
-                        data={"context": INNERTUBE, "query": text})
-        out = []
-        for item in walk(data, "shortsLockupViewModel"):
-            vid = next((e.get("videoId") for e in walk(item, "reelWatchEndpoint")), "")
-            words = item.get("overlayMetadata") or {}
-            title = (words.get("primaryText") or {}).get("content")
-            if len(vid) == 11 and title:
-                out.append({"id": vid, "title": title, "channel": (words.get("secondaryText") or {}).get("content", "")})
-        return out
+        return short_lockups(get_json("https://www.youtube.com/youtubei/v1/search?prettyPrint=false",
+                                      data={"context": INNERTUBE, "query": text}))
     return {"items": lists.get("shorts " + text, make)}
 
 
@@ -344,7 +348,10 @@ def lockups(data):
                 except (KeyError, TypeError):
                     continue
                 if str(item.get("contentType")).endswith(("PLAYLIST", "ALBUM")):
-                    playlists.append({"id": item.get("contentId"), "name": title})
+                    playlists.append({"id": item.get("contentId"), "name": title,
+                                      "thumb": next((x[-1]["url"] for x in walk(item.get("contentImage"), "sources") if x), ""),
+                                      "badge": next((b.get("text", "") for b in walk(item.get("contentImage"),
+                                                     "thumbnailBadgeViewModel")), "")})
                     continue
                 texts = [p["text"]["content"] for parts in walk(meta, "metadataParts")
                          for p in parts if p.get("text")]
@@ -381,6 +388,10 @@ def related(vid):
         for section in walk(data, "itemSectionRenderer"):
             if section.get("sectionIdentifier") == "comment-item-section":
                 out["comments"] = next((c.get("token") for c in walk(section, "continuationCommand")), "")
+        for menu in walk(data, "sortFilterSubMenuRenderer"):
+            tokens = [next(walk(i, "token"), "") for i in menu.get("subMenuItems") or []]
+            if len(tokens) == 2 and all(tokens):
+                out["sort"] = tokens        # top, newest
         return out
     return lists.get("related " + vid, make)
 
@@ -388,16 +399,81 @@ def related(vid):
 def comments(token):
     data = get_json("https://www.youtube.com/youtubei/v1/next?prettyPrint=false",
                     data={"context": INNERTUBE, "continuation": token})
+    # where each thread's replies are, by the comment's key
+    replies = {}
+    for thread in walk(data, "commentThreadRenderer"):
+        key = next(walk(thread.get("commentViewModel"), "commentKey"), "")
+        replies[key] = next(walk(thread.get("replies"), "token"), "")
     out = []
     for c in walk(data, "commentEntityPayload"):
-        prop, author = c.get("properties") or {}, c.get("author") or {}
+        prop, author, bar = c.get("properties") or {}, c.get("author") or {}, c.get("toolbar") or {}
         out.append({"author": author.get("displayName", ""), "avatar": author.get("avatarThumbnailUrl", ""),
                     "text": (prop.get("content") or {}).get("content", ""), "when": prop.get("publishedTime", ""),
-                    "likes": (c.get("toolbar") or {}).get("likeCountNotliked", "").strip()})
+                    "likes": bar.get("likeCountNotliked", "").strip(), "count": bar.get("replyCount", "").strip(),
+                    "replies": replies.get(c.get("key"), "")})
     # the page after this one: the last continuation that is not a comment's replies
     more = [i for i in walk(data, "continuationItems") if isinstance(i, list) and i]
-    token = next((c.get("token") for c in walk(more[-1][-1], "continuationCommand")), "") if more else ""
-    return {"items": out, "next": token if len(out) >= 20 else ""}
+    token = ""
+    if more and "commentThreadRenderer" not in more[-1][-1]:
+        token = next(walk(more[-1][-1], "token"), "")
+    return {"items": out, "next": token}
+
+
+def browse(**body):
+    return get_json("https://www.youtube.com/youtubei/v1/browse?prettyPrint=false",
+                    data=dict(context=INNERTUBE, **body))
+
+
+def page_of(data):
+    """A browse answer's videos, its sort chips and the token of its next page."""
+    chips = [{"label": c.get("text", ""), "token": next(walk(c, "token"), "")} for c in walk(data, "chipViewModel")]
+    after = [next(walk(c, "token"), "") for c in walk(data, "continuationItemRenderer")]
+    return {"items": lockups(data)[0], "chips": [c for c in chips if c["token"]], "next": after[-1] if after else ""}
+
+
+def more(token):
+    return page_of(browse(continuation=token))
+
+
+TABS = {"videos": "EgZ2aWRlb3PyBgQKAjoA", "shorts": "EgZzaG9ydHPyBgUKA5oBAA%3D%3D",
+        "playlists": "EglwbGF5bGlzdHPyBgoKCEIGCgIQaCIA"}
+
+
+def channel(channel_id, tab):
+    """A channel's header and one of its tabs."""
+    def make():
+        data = browse(browseId=channel_id, params=TABS[tab])
+        out = page_of(data)
+        meta = next(walk(data, "channelMetadataRenderer"), {})
+        head = next(walk(data, "pageHeaderViewModel"), {})
+        texts = [p["text"]["content"] for parts in walk(head.get("metadata"), "metadataParts")
+                 for p in parts if p.get("text")]
+        out.update(name=meta.get("title", ""), description=meta.get("description", ""),
+                   avatar=next((x[-1]["url"] for x in walk(meta, "thumbnails") if x), ""),
+                   banner=next((x[-1]["url"] for x in walk(head.get("banner"), "sources") if x), ""),
+                   about=texts)
+        for v in out["items"]:          # a channel's own list does not repeat its name on every row
+            v["meta"] = [t for t in [v["channel"], *v["meta"]] if t]
+            v["channel"], v["channelId"] = out["name"], channel_id
+        if tab == "shorts":
+            out["items"] = short_lockups(data)
+        if tab == "playlists":
+            out["playlists"] = lockups(data)[1]
+        return out
+    return lists.get("channel %s %s" % (channel_id, tab), make)
+
+
+def public_playlist(pid):
+    return lists.get("public " + pid, lambda: {"items": lockups(browse(browseId="VL" + pid))[0]})
+
+
+def suggest(text):
+    """What YouTube's search box would offer."""
+    status, body = fetch("https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&hl=en&q=" + quote(text))
+    try:
+        return {"items": json.loads(body.decode("utf-8", "replace"))[1][:10] if status == 200 else []}
+    except (ValueError, IndexError):
+        return {"items": []}
 
 
 ATOM = {"a": "http://www.w3.org/2005/Atom", "yt": "http://www.youtube.com/xml/schemas/2015"}
@@ -416,17 +492,6 @@ def feed(channel_id):
                         "date": e.findtext("a:published", "", ATOM), "length": None, "short": False})
         return out
     return feeds.get(channel_id, make)
-
-
-def channel(channel_id):
-    try:
-        info = extract("https://www.youtube.com/playlist?list=UULF" + channel_id[2:], extract_flat=True,
-                       playlistend=60)
-        items = [entry(e) for e in info.get("entries") or []]
-    except Exception:
-        log(traceback.format_exc())
-        items = feed(channel_id)
-    return {"items": items, "name": next((i["channel"] for i in items if i["channel"]), "")}
 
 
 def newest(channel_ids):
@@ -480,7 +545,8 @@ class Account:
         self.data = stored("account.json", {})
 
     def state(self):
-        return {"in": bool(self.data.get("cookies")), "name": self.data.get("name", ""), "can": ASHELL}
+        return {"in": bool(self.data.get("cookies")), "name": self.data.get("name", ""),
+                "handle": self.data.get("handle", ""), "photo": self.data.get("photo", ""), "can": ASHELL}
 
     def signed(self, cookies):
         """Cookies of the sign-in's web view: kept once they make a whole session."""
@@ -493,6 +559,8 @@ class Account:
         try:
             menu = self.call("account/account_menu", {})
             self.data["name"] = next(walk(menu, "accountName"))["simpleText"]
+            self.data["handle"] = next(walk(menu, "channelHandle"), {}).get("simpleText", "")
+            self.data["photo"] = next((x[-1]["url"] for x in walk(next(walk(menu, "accountPhoto"), {}), "thumbnails") if x), "")
             store("account.json", self.data)
         except Exception as e:
             log("account name: %s" % e)
@@ -545,7 +613,9 @@ class Account:
 
     def subscriptions(self):
         def make():
-            return [{"id": c["channelId"], "name": c["title"]["simpleText"]}
+            return [{"id": c["channelId"], "name": c["title"]["simpleText"],
+                     "avatar": next(("https:" + x[-1]["url"] if x[-1]["url"].startswith("//") else x[-1]["url"]
+                                     for x in walk(c.get("thumbnail"), "thumbnails") if x), "")}
                     for c in walk(self.browse("FEchannels", 10), "channelRenderer")]
         return lists.get("subs", make)
 
@@ -698,7 +768,14 @@ def route(app, path, a, body):
     if path == "comments":
         return comments(str(body.get("token", ""))[:2000])
     if path == "channel":
-        return app.ask(lambda: channel(cid))
+        tab = a.get("tab", "videos")
+        if tab not in TABS or not cid:
+            raise Problem("Bad request")
+        return channel(cid, tab)
+    if path == "more":
+        return more(str(body.get("token", ""))[:4000])
+    if path == "suggest":
+        return suggest(a.get("q", "")[:100])
     if path == "subscriptions":
         return {"channels": g.subscriptions()}
     if path == "feed":
@@ -716,6 +793,8 @@ def route(app, path, a, body):
         pid = a.get("list", "")
         if not re.fullmatch(r"[\w-]{2,60}", pid):
             raise Problem("Bad playlist")
+        if not g.state()["in"]:
+            return public_playlist(pid)
         return {"items": g.videos("VL" + pid, 4)}
     if path == "account":
         return g.state()
